@@ -8,6 +8,7 @@ import java.util.Locale;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 @Service
@@ -31,11 +32,13 @@ public class UnifiedSearchService {
         return search(keyword, viewer, postCursor, postRank, personCursor, null, null, requestedSize);
     }
 
+    @Transactional(readOnly = true)
     public Results search(String keyword, long viewer, Long postCursor, Integer postRank, String personCursor,
                           Long noticeCursor, Integer noticeRank, int requestedSize) {
         if (keyword == null || keyword.isBlank() || keyword.length() > 100)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "검색어를 확인하세요.");
-        String query = keyword.trim().toLowerCase(Locale.ROOT);
+        String query = keyword.strip().toLowerCase(Locale.ROOT);
+        var searchKeyword = new SearchKeyword(query);
         int size = Math.max(1, Math.min(requestedSize, 100));
         Integer group = null;
         Long id = null;
@@ -61,12 +64,12 @@ public class UnifiedSearchService {
         var personItems = people.subList(0, Math.min(size, people.size()));
         boolean moreNotices = notices.size() > size;
         var noticeItems = notices.subList(0, Math.min(size, notices.size()));
-        postItems.forEach(item -> item.put("summary", SearchSnippet.from((String) item.get("body"), query)));
-        noticeItems.forEach(item -> item.put("summary", SearchSnippet.from((String) item.get("body"), query)));
+        postItems.forEach(item -> item.put("summary", SearchSnippet.from((String) item.get("body"), searchKeyword)));
+        noticeItems.forEach(item -> item.put("summary", SearchSnippet.from((String) item.get("body"), searchKeyword)));
         Long nextPost = morePosts ? ((Number) postItems.getLast().get("id")).longValue() : null;
         Integer nextPostRank = morePosts ? ((Number) postItems.getLast().get("relevance")).intValue() : null;
         String nextPerson = morePeople ? personItems.getLast().get("officer") + ":" + personItems.getLast().get("id") : null;
-        return new Results(SHORTCUTS.stream().filter(item -> item.keywords().contains(query)).toList(),
+        return new Results(SHORTCUTS.stream().filter(item -> searchKeyword.indexIn(item.keywords()) >= 0).toList(),
                 postItems, nextPost, nextPostRank, personItems, nextPerson, noticeItems,
                 moreNotices ? ((Number) noticeItems.getLast().get("id")).longValue() : null,
                 moreNotices ? ((Number) noticeItems.getLast().get("relevance")).intValue() : null);
