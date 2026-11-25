@@ -38,6 +38,7 @@ dependencies {
     implementation 'io.minio:minio:9.0.3'
     implementation 'org.apache.poi:poi-ooxml:5.4.1'
     implementation 'org.flywaydb:flyway-mysql'
+    implementation 'org.apache.lucene:lucene-analysis-nori:10.6.0'
 
     compileOnly 'org.projectlombok:lombok'
     annotationProcessor 'org.projectlombok:lombok'

@@ -8,6 +8,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.sql.SQLException;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -16,13 +17,19 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.env.MockEnvironment;
 
 class UnifiedSearchIndexFallbackTest {
-    @Test void missingFulltextIndexFallsBackToLike() {
+    @Test void missingFulltextIndexFallsBackToWordSearch() {
         JdbcTemplate jdbc = mock(JdbcTemplate.class);
         when(jdbc.queryForList(anyString(), any(Object[].class)))
-                .thenThrow(new BadSqlGrammarException("search", "sql", new SQLException("missing index", "HY000", 1191)))
-                .thenReturn(List.of(Map.of("id", 1)));
+                .thenAnswer(call -> {
+                    String sql = call.getArgument(0);
+                    if (sql.contains("against")) {
+                        throw new BadSqlGrammarException("search", sql, new SQLException("missing index", "HY000", 1191));
+                    }
+                    if (sql.contains("lower(p.body)")) return List.of(new HashMap<>(Map.of("id", 1, "body", "동문 소식")));
+                    return List.of();
+                });
         var repository = new UnifiedSearchRepository(jdbc, new MockEnvironment().withProperty("search.mysql-ngram-enabled", "true"));
-        assertThat(repository.posts("동문", 1, null, null, 10)).containsExactly(Map.of("id", 1));
+        assertThat(repository.posts("동문", 1, null, null, 10)).containsExactly(Map.of("id", 1, "body", "동문 소식", "relevance", 1));
     }
 
     @Test void unrelatedDatabaseFailureIsNotHidden() {

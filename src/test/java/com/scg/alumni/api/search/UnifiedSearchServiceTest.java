@@ -2,7 +2,10 @@ package com.scg.alumni.api.search;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import java.time.LocalDate;
+import java.util.Collections;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -17,13 +20,67 @@ class UnifiedSearchServiceTest {
     @Autowired JdbcTemplate jdbc;
 
     @Test void noticeAndPostSummariesShowTheMatchingBodyContext() {
-        String body = "앞".repeat(300) + "가상검색어" + "뒤".repeat(300);
+        String body = "앞".repeat(300) + " 가상검색어 " + "뒤".repeat(300);
         jdbc.update("insert into posts (user_id, title, body, status, post_kind) values (1, '가상 공지', ?, 'PUBLISHED', 'NOTICE')", body);
         jdbc.update("insert into posts (user_id, title, body, status, post_kind) values (1, '가상 게시물', ?, 'PUBLISHED', 'BUSINESS')", body);
         var results = search.search("가상검색어", 2, null, null, 10);
         assertThat((String) results.notices().getFirst().get("summary")).startsWith("…").contains("가상검색어");
         assertThat((String) results.posts().getFirst().get("summary")).startsWith("…").contains("가상검색어");
         assertThat(results.posts().getFirst().get("body")).isEqualTo(body);
+    }
+
+    @Test
+    void excludesEmbeddedWordsBeforeRankingAndPaging() {
+        String body = "일반대학원 " + "앞".repeat(300) + " 제안에는 반대합니다. " + "뒤".repeat(300);
+        jdbc.update("insert into posts (user_id, title, body, status, post_kind) values "
+                + "(1, '반대 의견', '본문', 'PUBLISHED', 'BUSINESS'), "
+                + "(1, '일반대학원 안건', ?, 'PUBLISHED', 'BUSINESS'), "
+                + "(1, '일반대학원 공지', '일반대학원 소식', 'PUBLISHED', 'NOTICE'), "
+                + "(1, '제안에 반대', '본문', 'PUBLISHED', 'NOTICE')", body);
+        jdbc.batchUpdate("insert into posts (user_id, title, body, status, post_kind) values "
+                + "(1, ?, '본문', 'PUBLISHED', 'BUSINESS')", Collections.nCopies(40, new Object[]{"일반대학원 소식"}));
+
+        var first = search.search("반대", 2, null, null, null, 1);
+        assertThat(first.posts()).extracting(row -> row.get("title")).containsExactly("반대 의견");
+        assertThat(first.notices()).extracting(row -> row.get("title")).containsExactly("제안에 반대");
+        assertThat(first.nextNoticeCursor()).isNull();
+
+        var second = search.search("반대", 2, first.nextPostCursor(), first.nextPostRank(), null, 1);
+        assertThat(second.posts()).singleElement().satisfies(post -> {
+            assertThat(post.get("title")).isEqualTo("일반대학원 안건");
+            assertThat(((Number) post.get("relevance")).intValue()).isEqualTo(1);
+            assertThat((String) post.get("summary")).contains("반대합니다").doesNotContain("일반대학원");
+        });
+        assertThat(second.nextPostCursor()).isNull();
+        assertThat(repository.posts("반대", 2, first.nextPostCursor(), 1))
+                .extracting(row -> row.get("title")).containsExactly("일반대학원 안건");
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "인공, 인공지능, 개인공간",
+            "공학, 전자공학, 공공학습",
+            "인재, 인재양성, 개인재산",
+            "상담, 상담센터, 일상담화",
+            "학원, 학원 수강, 대학원 논문"
+    })
+    void matchesMeaningfulCompoundsAcrossDifferentKeywords(String keyword, String matchingTitle, String incidentalTitle) {
+        jdbc.update("insert into posts (user_id, title, body, status, post_kind) values "
+                + "(1, ?, '본문', 'PUBLISHED', 'NOTICE'), (1, ?, '본문', 'PUBLISHED', 'NOTICE')",
+                matchingTitle, incidentalTitle);
+
+        assertThat(search.search(keyword, 2, null, null, 10).notices())
+                .extracting(row -> row.get("title")).containsExactly(matchingTitle);
+    }
+
+    @Test
+    void treatsWildcardAndRegularExpressionCharactersAsLiteralText() {
+        jdbc.update("insert into posts (user_id, title, body, status, post_kind) values "
+                + "(1, '계획 A_B(100%)', '본문', 'PUBLISHED', 'NOTICE'), "
+                + "(1, '계획 AXB1000', '본문', 'PUBLISHED', 'NOTICE')");
+
+        assertThat(repository.notices("a_b(100%)", 2, null, null, 20))
+                .extracting(row -> row.get("title")).containsExactly("계획 A_B(100%)");
     }
 
     @Test
@@ -101,6 +158,23 @@ class UnifiedSearchServiceTest {
         jdbc.update("update officer_histories set deleted_at = CURRENT_TIMESTAMP where user_id = 3");
         assertThat(repository.people("Unique VIP Search", 1, LocalDate.now(), null, null, 20)).isEmpty();
         assertThat(search.search("병원", 1, null, null, 10).shortcuts()).isNotEmpty();
+    }
+
+    @Test
+    void usesWordMatchingForAffiliationsAndTitlesWhileAllowingGivenNameSearch() {
+        LocalDate today = LocalDate.now();
+        jdbc.update("update users set name = '김가상회원' where id = 2");
+        jdbc.update("insert into alumni_organizations (name) values ('일반대학원')");
+        long organization = jdbc.queryForObject("select id from alumni_organizations where name = '일반대학원'", Long.class);
+        jdbc.update("insert into alumni_organization_officers (organization_id, user_id, title, effective_started_at) "
+                + "values (?, 2, '일반대학원 위원', ?), (?, 3, '반대 의견 대표', ?)", organization, today, organization, today);
+
+        assertThat(repository.people("반대", 1, today, null, null, 20))
+                .extracting(row -> ((Number) row.get("id")).longValue()).containsExactly(3L);
+        assertThat(repository.people("일반대학원", 1, today, null, null, 20))
+                .extracting(row -> ((Number) row.get("id")).longValue()).contains(2L, 3L);
+        assertThat(repository.people("가상회원", 1, today, null, null, 20))
+                .extracting(row -> ((Number) row.get("id")).longValue()).containsExactly(2L);
     }
 
     @Test
