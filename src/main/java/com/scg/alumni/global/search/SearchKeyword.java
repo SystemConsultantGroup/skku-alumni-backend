@@ -1,15 +1,16 @@
-package com.scg.alumni.api.search;
+package com.scg.alumni.global.search;
 
 import java.io.IOException;
 import java.io.StringReader;
 import java.io.UncheckedIOException;
 import java.util.Locale;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import org.apache.lucene.analysis.ko.KoreanTokenizer;
 import org.apache.lucene.analysis.tokenattributes.OffsetAttribute;
 import org.apache.lucene.util.AttributeFactory;
 
-final class SearchKeyword {
+public final class SearchKeyword {
     private static final int CASE_INSENSITIVE = Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE;
 
     private final Pattern literal;
@@ -17,19 +18,41 @@ final class SearchKeyword {
     private final boolean singleCharacter;
     private final boolean korean;
 
-    SearchKeyword(String value) {
-        literal = Pattern.compile(Pattern.quote(value), CASE_INSENSITIVE);
+    public SearchKeyword(String value) {
+        this(value, Pattern.quote(value));
+    }
+
+    private SearchKeyword(String value, String expression) {
+        literal = Pattern.compile(expression, CASE_INSENSITIVE);
         containsPattern = "%" + value.toLowerCase(Locale.ROOT)
                 .replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
         singleCharacter = value.codePointCount(0, value.length()) == 1;
         korean = value.codePoints().anyMatch(codePoint -> Character.UnicodeScript.of(codePoint) == Character.UnicodeScript.HANGUL);
     }
 
-    String containsPattern() {
+    /** Ignores spacing while measuring boundaries in the original text. */
+    public static SearchKeyword ignoringWhitespace(String value) {
+        String compact = value.replaceAll("\\s+", "");
+        String expression = compact.codePoints()
+                .mapToObj(Character::toString)
+                .map(Pattern::quote)
+                .collect(Collectors.joining("\\s*"));
+        return new SearchKeyword(compact, expression);
+    }
+
+    public boolean usesKoreanWordBoundaries() {
+        return korean && !singleCharacter;
+    }
+
+    public String containsPattern() {
         return containsPattern;
     }
 
-    boolean matchesName(String name) {
+    public boolean occursIn(String text) {
+        return text != null && literal.matcher(text).find();
+    }
+
+    public boolean matchesName(String name) {
         if (name == null) return false;
         var matcher = literal.matcher(name);
         while (matcher.find()) {
@@ -38,7 +61,7 @@ final class SearchKeyword {
         return false;
     }
 
-    int indexIn(String text) {
+    public int indexIn(String text) {
         if (text == null) return -1;
         var matcher = literal.matcher(text);
         while (matcher.find()) {
@@ -47,7 +70,7 @@ final class SearchKeyword {
             boolean wordStart = isWordStart(text, start);
             boolean wordEnd = isWordEnd(text, end);
             if (wordStart && (singleCharacter || wordEnd)) return start;
-            if (korean && !singleCharacter && spansMorphemes(text, start, end)) return start;
+            if (usesKoreanWordBoundaries() && spansMorphemes(text, start, end)) return start;
         }
         return -1;
     }

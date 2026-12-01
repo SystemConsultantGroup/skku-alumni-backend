@@ -1,5 +1,7 @@
 package com.scg.alumni.api.search;
 
+import com.scg.alumni.global.search.SearchKeyword;
+
 /** Produces a plain-text excerpt without changing the stored body. */
 final class SearchSnippet {
     private static final int MAX_CODE_POINTS = 200;

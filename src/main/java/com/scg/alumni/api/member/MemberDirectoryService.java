@@ -5,15 +5,17 @@ import com.scg.alumni.domain.academic.MajorCatalog;
 import com.scg.alumni.domain.member.Member;
 import com.scg.alumni.domain.member.MemberRepository;
 import com.scg.alumni.domain.officer.OfficerTermPolicyProperties;
-import java.time.LocalDate;
-import java.time.ZoneId;
+import com.scg.alumni.global.search.SearchKeyword;
 import com.scg.alumni.global.security.AuthContext;
+import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
-import org.springframework.stereotype.Service;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
@@ -24,6 +26,7 @@ public class MemberDirectoryService {
 
     private static final int DEFAULT_PAGE_SIZE = 20;
     private static final int MAX_PAGE_SIZE = 50;
+    private static final int MIN_CANDIDATE_BATCH = 32;
     /** 홈의 "최근 임원" 처럼 직급이 아니라 최근에 들어온 순서를 보여줄 때. */
     private static final String RECENT_SORT = "recent";
 
@@ -53,28 +56,38 @@ public class MemberDirectoryService {
         List<Long> blockedMemberIds = blockedMemberIds();
         String normalizedSearchType = normalizeSearchType(searchType);
         AdmissionSearch admissionSearch = normalizeAdmissionSearch(keyword, normalizedSearchType);
-        List<Member> fetchedMembers = memberRepository.searchCurrentPaidDirectory(
-                normalizeKeyword(keyword, normalizedSearchType),
-                normalizedSearchType,
-                admissionSearch.yearKeyword(),
-                admissionSearch.studentIdKeyword(),
-                majorCatalog.idsMatching(keyword),
-                majorCatalog.sameMajorIds(majorId),
-                industryId,
-                admissionYear,
-                officerTermId,
-                officerRoleId,
-                normalizeLike(region),
-                normalizeLike(companyName),
-                hobbyId,
-                cursor,
-                orderByRole ? directoryRoleSortOrder(cursor, today) : null,
-                orderByRole ? 1 : 0,
-                blockedMemberIds,
-                today,
-                today,
-                PageRequest.of(0, pageSize + 1)
-        );
+        String keywordPattern = normalizeKeyword(keyword, normalizedSearchType);
+        String regionPattern = normalizeLike(region);
+        String companyPattern = normalizeLike(companyName);
+        List<Long> keywordMajorIds = majorCatalog.idsMatching(keyword);
+        List<Long> filterMajorIds = majorCatalog.sameMajorIds(majorId);
+        SearchKeyword searchKeyword = keywordPattern != null && "all".equals(normalizedSearchType)
+                ? SearchKeyword.ignoringWhitespace(keyword) : null;
+        boolean verifyWordBoundaries = searchKeyword != null && searchKeyword.usesKoreanWordBoundaries();
+        int batchSize = verifyWordBoundaries ? Math.max(MIN_CANDIDATE_BATCH, pageSize + 1) : pageSize + 1;
+        List<Member> fetchedMembers = new ArrayList<>(pageSize + 1);
+        Long candidateCursor = cursor;
+        do {
+            List<Member> candidates = memberRepository.searchCurrentPaidDirectory(
+                    keywordPattern, normalizedSearchType, admissionSearch.yearKeyword(), admissionSearch.studentIdKeyword(),
+                    keywordMajorIds, filterMajorIds, industryId, admissionYear, officerTermId, officerRoleId,
+                    regionPattern, companyPattern, hobbyId, candidateCursor,
+                    orderByRole ? directoryRoleSortOrder(candidateCursor, today) : null, orderByRole ? 1 : 0,
+                    blockedMemberIds, today, today, PageRequest.of(0, batchSize));
+            for (Member candidate : candidates) {
+                if (verifyWordBoundaries && !matchesDirectoryKeyword(candidate, searchKeyword, keywordMajorIds, today)) {
+                    continue;
+                }
+                fetchedMembers.add(candidate);
+                if (fetchedMembers.size() > pageSize) {
+                    break;
+                }
+            }
+            if (candidates.size() < batchSize) {
+                break;
+            }
+            candidateCursor = candidates.getLast().getId();
+        } while (fetchedMembers.size() <= pageSize);
 
         boolean hasNext = fetchedMembers.size() > pageSize;
         List<Member> pageMembers = hasNext ? fetchedMembers.subList(0, pageSize) : fetchedMembers;
@@ -84,6 +97,25 @@ public class MemberDirectoryService {
         Long nextCursor = hasNext && !items.isEmpty() ? items.get(items.size() - 1).id() : null;
 
         return new CursorPageResponse<>(items, nextCursor, hasNext);
+    }
+
+    private boolean matchesDirectoryKeyword(Member member, SearchKeyword keyword, List<Long> keywordMajorIds, LocalDate today) {
+        return keyword.matchesName(member.getName())
+                || (member.getMajor() != null && keywordMajorIds.contains(member.getMajor().getId()))
+                || keyword.occursIn(member.getStudentId())
+                || (member.getCompany() != null && keyword.indexIn(member.getCompany().getName()) >= 0)
+                || keyword.indexIn(member.getJobTitle()) >= 0
+                || (member.getIndustry() != null && keyword.indexIn(member.getIndustry().getName()) >= 0)
+                || keyword.indexIn(address(member.getWorkAddress1(), member.getWorkAddress2())) >= 0
+                || (member.isHomeAddressPublic() && keyword.indexIn(address(member.getHomeAddress1(), member.getHomeAddress2())) >= 0)
+                || member.getOfficerHistories().stream()
+                        .filter(history -> history.getDeletedAt() == null && history.getApprovalCount() > 0 && history.isCurrent(today))
+                        .anyMatch(history -> keyword.indexIn(history.getOfficerRole().getName()) >= 0
+                                || keyword.occursIn(history.getOfficerTerm().getDisplayName()));
+    }
+
+    private String address(String street, String details) {
+        return Objects.toString(street, "") + " " + Objects.toString(details, "");
     }
 
     /**
