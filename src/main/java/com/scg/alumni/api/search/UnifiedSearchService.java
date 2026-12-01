@@ -1,5 +1,6 @@
 package com.scg.alumni.api.search;
 
+import com.scg.alumni.global.search.SearchKeyword;
 import com.scg.alumni.domain.officer.OfficerTermPolicyProperties;
 import java.time.LocalDate;
 import java.util.List;

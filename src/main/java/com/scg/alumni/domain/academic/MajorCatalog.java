@@ -1,11 +1,13 @@
 package com.scg.alumni.domain.academic;
 
+import com.scg.alumni.global.search.SearchKeyword;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -113,12 +115,15 @@ public class MajorCatalog {
         if (wanted.isEmpty()) {
             return List.of(NO_MAJOR);
         }
+        SearchKeyword matcher = SearchKeyword.ignoringWhitespace(wanted);
+        Predicate<String> matches = matcher.usesKoreanWordBoundaries()
+                ? name -> matcher.indexIn(MajorNames.stripNightMarkers(name, name)) >= 0
+                : name -> MajorNames.canonicalKey(name).contains(wanted);
         List<Row> rows = rows();
         Map<Long, Row> byId = byId(rows);
         List<Long> ids = new ArrayList<>();
         for (Row row : rows) {
-            if (MajorNames.canonicalKey(row.name()).contains(wanted)
-                    || MajorNames.canonicalKey(shownName(row, byId)).contains(wanted)) {
+            if (matches.test(row.name()) || matches.test(shownName(row, byId))) {
                 ids.add(row.id());
             }
         }

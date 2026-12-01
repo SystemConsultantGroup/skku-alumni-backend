@@ -1,5 +1,6 @@
 package com.scg.alumni.api.search;
 
+import com.scg.alumni.global.search.SearchKeyword;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;

@@ -6,6 +6,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import static org.springframework.test.web.servlet.setup.MockMvcBuilders.webAppContextSetup;
 
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -115,6 +116,64 @@ class MemberDirectoryControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.items", hasSize(1)))
                 .andExpect(jsonPath("$.items[0].name").value("김명륜"))
+                .andExpect(jsonPath("$.hasNext").value(false));
+    }
+
+    @Test
+    void allSearchRejectsIncidentalMatchesInMajorsAndProfiles() throws Exception {
+        jdbc.update("""
+                insert into majors (id, name, normalized_name, status, college_id)
+                values (901, '일반대학원 법학과', '일반대학원 법학과', 'ACTIVE', 1)
+                """);
+        jdbc.update("update users set major_id = 901 where id = 1");
+        jdbc.update("update users set job_title = '반대 의견 조정 담당' where id = 2");
+        jdbc.update("update users set work_address1 = '일반대학원 별관' where id = 3");
+
+        mockMvc.perform(get("/api/v1/members").param("keyword", "반대").param("searchType", "all").param("size", "5"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items", hasSize(1)))
+                .andExpect(jsonPath("$.items[0].id").value(2))
+                .andExpect(jsonPath("$.hasNext").value(false));
+
+        mockMvc.perform(get("/api/v1/members").param("keyword", "반대").param("searchType", "major"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items", hasSize(0)));
+
+        mockMvc.perform(get("/api/v1/members").param("keyword", "일반대학원법학과").param("searchType", "major"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items", hasSize(1)))
+                .andExpect(jsonPath("$.items[0].id").value(1));
+    }
+
+    @Test
+    void allSearchFillsPagesWithValidMatchesAfterSkippingCandidates() throws Exception {
+        jdbc.batchUpdate("""
+                insert into users (id, student_id, name, password, category, major_id, admission_year, job_title, status)
+                values (?, ?, '가상 임원', '', 'UNDERGRADUATE', 2, 2000, '개인공간 관리', 'ACTIVE')
+                """, IntStream.rangeClosed(1000, 1035)
+                .mapToObj(id -> new Object[]{id, "directory-search-" + id}).toList());
+        jdbc.update("""
+                insert into officer_histories (user_id, officer_term_id, officer_role_id, started_at)
+                select id, 3, 2, '2026-05-01' from users where id between 1000 and 1035
+                """);
+        jdbc.update("""
+                insert into officer_history_approvals (officer_history_id)
+                select id from officer_histories where user_id between 1000 and 1035
+                """);
+        jdbc.update("update users set job_title = '인공지능 연구원' where id = 2");
+        jdbc.update("update users set work_address1 = '인공 관절 연구소' where id = 3");
+
+        mockMvc.perform(get("/api/v1/members").param("keyword", "인공").param("searchType", "all").param("size", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items", hasSize(1)))
+                .andExpect(jsonPath("$.items[0].id").value(3))
+                .andExpect(jsonPath("$.hasNext").value(true))
+                .andExpect(jsonPath("$.nextCursor").value(3));
+
+        mockMvc.perform(get("/api/v1/members").param("keyword", "인공").param("searchType", "all").param("size", "1").param("cursor", "3"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items", hasSize(1)))
+                .andExpect(jsonPath("$.items[0].id").value(2))
                 .andExpect(jsonPath("$.hasNext").value(false));
     }
 }
